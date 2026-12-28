@@ -196,11 +196,7 @@ const imported_leaks = [_]Leak{ .{
     .rejected = "std.c",
 } };
 
-/// Uses of a forbidden builtin other than the exact one reviewed in that module.
-const hpke_leaks = [_]Leak{
-    .{ .source = "fn leak(io: std.Io) type { return @TypeOf(io).Dir; }\n", .rejected = "@TypeOf" },
-    .{ .source = "fn leak(affine: std.Io) type { return @TypeOf(affine).Dir; }\n", .rejected = "@TypeOf" },
-};
+/// A use of `@typeInfo` other than the exact one reviewed in `wipe`.
 const wipe_leaks = [_]Leak{
     .{ .source = "fn leak(T: type) type { return @typeInfo(T).pointer.child; }\n", .rejected = "@typeInfo" },
 };
@@ -235,6 +231,7 @@ const leak_spellings = [_]Leak{
     .{ .source = "const leak = std.Random.IoSource;\n", .rejected = "std.Random.IoSource" },
     .{ .source = "const R = std.Random; const leak = R.IoSource;\n", .rejected = "std.Random" },
     .{ .source = "fn leak(io: std.Io) type { return @TypeOf(io).Dir; }\n", .rejected = "@TypeOf" },
+    .{ .source = "fn leak(io: std.Io) void { var affine = io; reveal(@TypeOf(affine), &affine); }\n", .rejected = "@TypeOf" },
     .{ .source = "const leak = @typeInfo(std.Io.Writer);\n", .rejected = "@typeInfo" },
     .{ .source = "const leak = @import(\"../cmd/caisson/main.zig\");\n", .rejected = "@import(\"../cmd/caisson/main.zig\")" },
     .{ .source = "const leak = @cImport(@cInclude(\"stdlib.h\"));\n", .rejected = "@cImport" },
@@ -709,7 +706,6 @@ pub fn build(b: *std.Build) void {
         leak_control_step.dependOn(addPurityGuard(b, name, &os_leaks));
     }
     leak_control_step.dependOn(addPurityGuard(b, "oauth", &imported_leaks));
-    leak_control_step.dependOn(addPurityGuard(b, "hpke", &hpke_leaks));
     leak_control_step.dependOn(addPurityGuard(b, "wipe", &wipe_leaks));
     leak_control_step.dependOn(addPurityGuard(b, "audit_log", &leak_spellings));
     for (freestanding_leaks) |leak| {
