@@ -230,6 +230,8 @@ const leak_spellings = [_]Leak{
     .{ .source = "const I = @FieldType(std.Random.IoSource, \"io\"); const leak = I.Dir;\n", .rejected = "@FieldType" },
     .{ .source = "const leak = std.Random.IoSource;\n", .rejected = "std.Random.IoSource" },
     .{ .source = "const R = std.Random; const leak = R.IoSource;\n", .rejected = "std.Random" },
+    // The member is further away than the guard reads.
+    .{ .source = "fn leak(_: std.Io //" ++ @as([300]u8, @splat('x')) ++ "\n.Dir) void {}\n", .rejected = "std.Io" },
     .{ .source = "fn leak(io: std.Io) type { return @TypeOf(io).Dir; }\n", .rejected = "@TypeOf" },
     .{ .source = "fn leak(io: std.Io) void { var affine = io; reveal(@TypeOf(affine), &affine); }\n", .rejected = "@TypeOf" },
     .{ .source = "const leak = @typeInfo(std.Io.Writer);\n", .rejected = "@typeInfo" },

@@ -267,7 +267,10 @@ fn checkUse(text: [:0]const u8, annotation: bool) Use {
     for (allowed_members) |pair| {
         if (!std.mem.eql(u8, pair[0], namespace)) continue;
         const member = readMember(&tokens) orelse
-            return .{ .end = tokens.index, .allowed = annotation and contains(&annotations, namespace) };
+            return .{
+                .end = tokens.index,
+                .allowed = annotation and contains(&annotations, namespace) and endsAnnotation(tokens),
+            };
         return .{ .end = tokens.index, .allowed = isListed(namespace, member) };
     }
     return .{ .end = tokens.index, .allowed = false };
@@ -292,6 +295,16 @@ fn readMember(tokens: *std.zig.Tokenizer) ?[]const u8 {
     if (name.tag != .identifier) return null;
     tokens.* = ahead;
     return ahead.buffer[name.loc.start..name.loc.end];
+}
+
+/// Whether the type of a parameter or field ends here. A member hidden behind a comment longer
+/// than `MAX_USE` looks like the end of the text, so that does not count.
+fn endsAnnotation(after: std.zig.Tokenizer) bool {
+    var tokens = after;
+    return switch (tokens.next().tag) {
+        .comma, .r_paren => true,
+        else => false,
+    };
 }
 
 /// Accepts `("name.zig")` for a guarded module. Rejects every other file, such as `root.zig`,
