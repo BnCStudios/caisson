@@ -185,8 +185,11 @@ try caisson.redact.layer(out, &workspace, &secrets, token, report);
 It finds the secrets you register, even when one is split across writes or flushes. It
 also finds GitHub, AWS and `sk-` keys, bearer tokens and PEM private keys by their shape.
 A flush holds back a tail that could be the start of a secret until more output or the
-end of the stream. For a writer with a longer life, use `caisson.redact.Redactor` and
-call `finish` at the end.
+end of the stream.
+
+For a writer with a longer life, use `caisson.redact.Redactor`. Put `defer r.deinit()`
+right after `init`, so an early return wipes the workspace, and call `finish` when the
+stream is complete. Without `finish`, held bytes are dropped.
 
 Encoded copies of a secret, such as base64 or JSON-escaped text, are not found, so
 register those forms too. Patterns can miss a credential or redact harmless text. Treat
