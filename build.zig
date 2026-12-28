@@ -147,6 +147,156 @@ fn addSafeCli(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.C
     });
 }
 
+/// Modules that decide policy and must stay free of OS access.
+const policy_modules = [_][]const u8{
+    "grant",
+    "lease",
+    "revocation",
+    "capsule",
+    "broker",
+    "capability_handle",
+    "audit_log",
+    "vault_index",
+    "redact",
+};
+
+/// One line appended to a policy module, and the text the purity guard must reject.
+const Leak = struct { source: []const u8, rejected: []const u8 };
+
+const os_leaks = [_]Leak{
+    .{ .source = "fn leak() void { _ = std.Io.Dir.cwd(); }\n", .rejected = "std.Io.Dir" },
+    .{ .source = "const leak = std.Io.net.IpAddress;\n", .rejected = "std.Io.net" },
+    .{ .source = "const leak = std.process.Environ;\n", .rejected = "std.process" },
+};
+
+/// Every other known way to spell OS access. One module is enough, because the guard is shared.
+const leak_spellings = [_]Leak{
+    .{ .source = "const leak = std.fs;\n", .rejected = "std.fs" },
+    .{ .source = "const leak = std.posix.system;\n", .rejected = "std.posix" },
+    .{ .source = "const leak = std.c.getenv;\n", .rejected = "std.c" },
+    .{ .source = "const leak = std.os.linux;\n", .rejected = "std.os" },
+    .{ .source = "const leak = std.testing.io;\n", .rejected = "std.testing.io" },
+    .{ .source = "const testing = std.testing; const leak = testing.io;\n", .rejected = "testing.io" },
+    .{ .source = "const leak = std.debug.print;\n", .rejected = "std.debug.print" },
+    .{ .source = "const leak = std.crypto.Certificate;\n", .rejected = "std.crypto.Certificate" },
+    .{ .source = "const leak = std.@\"fs\";\n", .rejected = "std.@\"fs\"" },
+    .{ .source = "const s = std; const leak = s.fs;\n", .rejected = "std" },
+    .{ .source = "const s = @\"std\"; const leak = s.fs;\n", .rejected = "@\"std\"" },
+    .{ .source = "const s = @\"st\\x64\"; const leak = s.fs;\n", .rejected = "@\"st\\x64\"" },
+    .{ .source = "const s = @This().std; const leak = s.fs;\n", .rejected = "std" },
+    .{ .source = "const leak = @import(\"std\").fs;\n", .rejected = "@import(\"std\")" },
+    .{ .source = "const leak = @field(std, \"fs\");\n", .rejected = "@field" },
+    .{ .source = "fn leak() type { return@import(\"std\").process.Environ; }\n", .rejected = "@import(\"std\")" },
+    .{ .source = "fn leak() type { return@field(@This(), \"st\" ++ \"d\"); }\n", .rejected = "@field" },
+    .{ .source = "const I = std.Io; const leak = I.Dir;\n", .rejected = "std.Io" },
+    .{ .source = "const Io = std.Io; const leak = Io.Dir;\n", .rejected = "Io.Dir" },
+    .{ .source = "const Io = std.Io; const I = Io;\n", .rejected = "Io" },
+    .{ .source = "const leak = @import(\"builtin\").os;\n", .rejected = "@import(\"builtin\")" },
+    .{ .source = "const leak = @import(\"root\");\n", .rejected = "@import(\"root\")" },
+    .{ .source = "const leak = @import(\"../cmd/caisson/main.zig\");\n", .rejected = "@import(\"../cmd/caisson/main.zig\")" },
+    .{ .source = "const leak = @cImport(@cInclude(\"stdlib.h\"));\n", .rejected = "@cImport" },
+    .{ .source = "const leak = @extern(*const anyopaque, .{ .name = \"getenv\" });\n", .rejected = "@extern" },
+    .{ .source = "extern fn getenv(name: [*:0]const u8) ?[*:0]u8;\n", .rejected = "extern" },
+    .{ .source = "fn leak() void { asm volatile (\"syscall\"); }\n", .rejected = "asm" },
+};
+
+/// Compiles the purity guard over a real policy module. With `leaks`, the step passes only when
+/// the compiler reports exactly one guard error per leak, each naming the rejected text.
+fn addPurityGuard(b: *std.Build, name: []const u8, leaks: []const Leak) *std.Build.Step {
+    const sources = b.allocator.alloc([]const u8, leaks.len) catch @panic("OOM");
+    const errors = b.allocator.alloc([]const u8, leaks.len) catch @panic("OOM");
+    for (leaks, sources, errors) |leak, *source, *message| {
+        source.* = leak.source;
+        message.* = b.fmt("pure policy module '{s}' may not use '{s}'", .{ name, leak.rejected });
+    }
+    // The compiler sorts errors from one source location by message.
+    std.mem.sort([]const u8, errors, {}, struct {
+        fn lessThan(_: void, a: []const u8, other: []const u8) bool {
+            return std.mem.lessThan(u8, a, other);
+        }
+    }.lessThan);
+    const options = b.addOptions();
+    options.addOption([]const u8, "module", name);
+    options.addOption([]const []const u8, "leaks", sources);
+    const mod = b.createModule(.{
+        .root_source_file = b.path("tools/purity_guard.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "guard_options", .module = options.createModule() }},
+    });
+    mod.addAnonymousImport("policy_source", .{ .root_source_file = b.path(b.fmt("src/{s}.zig", .{name})) });
+    const guard = b.addObject(.{
+        .name = b.fmt("purity_{s}_{d}_leaks", .{ name, leaks.len }),
+        .root_module = mod,
+    });
+    if (leaks.len > 0) guard.expect_errors = .{ .exact = errors };
+    return &guard.step;
+}
+
+/// A stand-in `caisson` module that calls the OS, and the error Zig 0.17.1 reports from inside
+/// `std` for it. A Zig upgrade may reword the error.
+const FreestandingLeak = struct { name: []const u8, source: []const u8, message: []const u8 };
+
+const freestanding_leaks = [_]FreestandingLeak{
+    .{
+        .name = "fs",
+        .source =
+        \\const std = @import("std");
+        \\pub const policy = struct {
+        \\    pub fn leak() std.Io.Dir {
+        \\        return std.Io.Dir.cwd();
+        \\    }
+        \\};
+        \\pub fn versionSlice() []const u8 {
+        \\    return "";
+        \\}
+        \\
+        ,
+        .message = "has no member named 'AT'",
+    },
+    .{
+        .name = "env",
+        .source =
+        \\const std = @import("std");
+        \\pub const policy = struct {
+        \\    pub fn leak(env: std.process.Environ, gpa: std.mem.Allocator) ![]u8 {
+        \\        return env.getAlloc(gpa, "HOME");
+        \\    }
+        \\};
+        \\pub fn versionSlice() []const u8 {
+        \\    return "";
+        \\}
+        \\
+        ,
+        .message = "no field or member function named 'view' in 'process.Environ.GlobalBlock'",
+    },
+};
+
+/// Runs the real freestanding check against a leaking module, so a check that stopped
+/// analyzing nested declarations fails here.
+fn addFreestandingLeak(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    leak: FreestandingLeak,
+) *std.Build.Step {
+    const leaking = b.createModule(.{
+        .root_source_file = b.addWriteFiles().add("leaking_caisson.zig", leak.source),
+        .target = target,
+        .optimize = .ReleaseSafe,
+    });
+    const obj = b.addObject(.{
+        .name = b.fmt("freestanding_{s}_leak", .{leak.name}),
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/freestanding_check.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .imports = &.{.{ .name = "caisson", .module = leaking }},
+        }),
+    });
+    obj.expect_errors = .{ .contains = leak.message };
+    return &obj.step;
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -278,6 +428,19 @@ pub fn build(b: *std.Build) void {
     _ = suite.addStep("test-broker", "Run sans-IO capability broker tests", &.{
         suite.addFileTest("src/broker.zig"),
         suite.addFileTest("src/capability_handle.zig"),
+    });
+
+    const run_redact_leak_tests = suite.addTest(b.createModule(.{
+        .root_source_file = b.path("tests/redact_leak.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "caisson", .module = caisson_mod },
+        },
+    }));
+    _ = suite.addStep("test-redact", "Run redacting writer and leftover secret byte tests", &.{
+        suite.addFileTest("src/redact.zig"),
+        run_redact_leak_tests,
     });
 
     const run_cli_tests = suite.addTest(cli_exe.root_module);
@@ -417,6 +580,7 @@ pub fn build(b: *std.Build) void {
         run_cli_tests,
         run_client_tests,
         run_vector_tests,
+        run_redact_leak_tests,
         run_audit_boundaries_tests,
         run_audit_map_tests,
         run_mutant_audit_tests,
@@ -488,6 +652,21 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+
+    // Pure policy modules must not reach files, sockets or the environment. The positive
+    // controls compile each real module, and the negative controls add one leak at a time.
+    const leak_control_step = b.step(
+        "test-leak-control",
+        "Prove OS access in a pure policy module fails to compile",
+    );
+    for (policy_modules) |name| {
+        leak_control_step.dependOn(addPurityGuard(b, name, &.{}));
+        leak_control_step.dependOn(addPurityGuard(b, name, &os_leaks));
+    }
+    leak_control_step.dependOn(addPurityGuard(b, "audit_log", &leak_spellings));
+    for (freestanding_leaks) |leak| {
+        leak_control_step.dependOn(addFreestandingLeak(b, freestanding_target, leak));
+    }
 
     // PIC-safe mobile static-library cross-compile checks (offline, zero C deps)
     const mobile_pic_step = b.step(
@@ -613,9 +792,11 @@ pub fn build(b: *std.Build) void {
     audit_step.dependOn(&run_cli_tests.step);
     audit_step.dependOn(&run_client_tests.step);
     audit_step.dependOn(&run_vector_tests.step);
+    audit_step.dependOn(&run_redact_leak_tests.step);
     audit_step.dependOn(&run_stream_tests.step);
     audit_step.dependOn(&run_core_tests_safe.step);
     audit_step.dependOn(&freestanding_obj.step);
+    audit_step.dependOn(leak_control_step);
     audit_step.dependOn(&windows_cli_exe.step);
     audit_step.dependOn(mobile_pic_step);
     audit_step.dependOn(&consumer_smoke_cmd.step);

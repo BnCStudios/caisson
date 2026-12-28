@@ -5,8 +5,9 @@
 //! output does not depend on how the input was split into writes or flushes.
 //!
 //! Nothing here allocates, so there is no out-of-memory path. The caller owns the
-//! workspace and the secrets. Unredacted input is held only in the workspace, which is
-//! wiped as soon as each byte is decided.
+//! workspace and the secrets. Unredacted input is held in the workspace, which is wiped as
+//! soon as each byte is decided. The redactor itself keeps only the last byte, and the
+//! label of a PEM block while that block is open.
 //!
 //! Limits:
 //! - Exact secrets match byte for byte. Base64, percent-encoded, JSON-escaped or
@@ -372,6 +373,8 @@ pub const Redactor = struct {
             if (end_len > 0 and std.mem.eql(u8, pemLabel(rest, PEM_END, end_len), s.pem_label[0..s.pem_label_len])) {
                 s.cover = @max(s.cover, end_len);
                 s.in_pem = false;
+                wipe.slice(&s.pem_label);
+                s.pem_label_len = 0;
             }
             s.consume(c);
             return true;
@@ -988,6 +991,20 @@ test "redact: vacated window bytes are wiped after every pump" {
         try testing.expectEqualStrings("gh", r.writer.buffered());
         try testing.expect(wipe.isAllZero(ws[2..]));
     }
+}
+
+test "redact: the label of a PEM block is wiped when the block closes" {
+    var out: Io.Writer = .fixed(&test_output);
+    var r: Redactor = try .init(&out, &test_workspace, &.{"SENSITIVE"});
+    defer r.deinit();
+    try r.writer.writeAll(T.pem("SENSITIVE PRIVATE KEY")[0..60]);
+    try r.writer.flush();
+    try testing.expectEqualStrings("SENSITIVE PRIVATE KEY", r.state.pem_label[0..r.state.pem_label_len]);
+    try r.writer.writeAll(T.pem("SENSITIVE PRIVATE KEY")[60..]);
+    try r.writer.flush();
+    try testing.expect(wipe.isAllZero(&r.state.pem_label));
+    try testing.expectEqual(0, r.state.pem_label_len);
+    try testing.expectEqualStrings(M, out.buffered());
 }
 
 test "redact: deinit without finish wipes and writes nothing more" {
