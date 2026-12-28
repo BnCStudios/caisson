@@ -38,6 +38,17 @@ The preflight checks OS randomness and an in-memory X-Wing round trip. It report
 
 **Upgrading from v0.4.1:** `unseal` and `run` now enforce strict post-quantum policy by default. Inspect existing inputs with `caisson inspect --strict file.age` before upgrading automated jobs. Header inspection alone does not authenticate ciphertext. The explicit `--allow-legacy-stanzas` option permits mixed inputs with a supported recipient. It does not implement unsupported recipient types.
 
+**Upgrading `caisson exec` with `brokered_origin` leases:** `exec` no longer sets or
+overwrites `CAISSON_BROKER_URL`. A value inherited from the parent environment still reaches
+the child, so remove any legacy export of it before upgrading. Choose the broker's address with
+`--broker-url` and give the same URL to your command. `exec` stops with `MissingBrokerUrl` if
+the flag is absent.
+
+```sh
+caisson exec --manifest lease.txt --dir vault -k identity.txt \
+  --broker-url http://127.0.0.1:8081 -- ./app --api-url http://127.0.0.1:8081
+```
+
 ### Seal large files
 
 `caisson seal` and `caisson unseal` work in 64 KiB chunks, so memory use stays the

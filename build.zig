@@ -340,6 +340,29 @@ fn addFreestandingLeak(
     return &obj.step;
 }
 
+/// Compiles one C or C++ consumer of `caisson.h` with warnings as errors.
+fn addCProbe(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    file: []const u8,
+    standard: []const u8,
+) *std.Build.Step {
+    const mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .link_libcpp = std.mem.endsWith(u8, file, ".cpp"),
+    });
+    mod.addIncludePath(b.path("client/c"));
+    mod.addCSourceFile(.{
+        .file = b.path(file),
+        .flags = &.{ standard, "-Wall", "-Wextra", "-Wpedantic", "-Werror" },
+    });
+    const name = std.fs.path.stem(file);
+    return &b.addObject(.{ .name = b.fmt("c_probe_{s}", .{name}), .root_module = mod }).step;
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -386,6 +409,12 @@ pub fn build(b: *std.Build) void {
     c_lib.installHeader(b.path("client/c/caisson.h"), "caisson.h");
     const c_abi = b.step("c-abi", "Install the standalone C header and static library");
     c_abi.dependOn(&b.addInstallArtifact(c_lib, .{}).step);
+    // The consumers include libc headers, which Zig lacks for some targets such as Android.
+    const c_probes: []const *std.Build.Step = if (std.zig.target.canBuildLibC(&target.result)) &.{
+        addCProbe(b, target, optimize, "examples/c_consumer/main.c", "-std=c11"),
+        addCProbe(b, target, optimize, "examples/c_consumer/contract.cpp", "-std=c++17"),
+    } else &.{};
+    for (c_probes) |probe| c_abi.dependOn(probe);
 
     const caisson_client_mod = b.addModule("caisson_client", .{
         .root_source_file = b.path("client/caisson_client.zig"),
@@ -845,5 +874,6 @@ pub fn build(b: *std.Build) void {
     audit_step.dependOn(leak_control_step);
     audit_step.dependOn(&windows_cli_exe.step);
     audit_step.dependOn(mobile_pic_step);
+    for (c_probes) |probe| audit_step.dependOn(probe);
     audit_step.dependOn(&consumer_smoke_cmd.step);
 }

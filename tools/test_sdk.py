@@ -1,4 +1,5 @@
 """Install the two packages outside the checkout and run the same cases on Linux."""
+import argparse
 from contextlib import contextmanager
 import copy
 from email.parser import BytesParser
@@ -13,6 +14,7 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,13 +27,21 @@ from tools import generate_clients
 SPEC = gateway.contract()
 FIXTURE = json.loads((gateway.CONSUMER / "confirmed.json").read_text())
 TOOLS = SPEC["input_properties"]
+OUT = None  # Set by --out. By default the archives go to the temporary directory.
 DRAFT = SPEC["write"]["arguments"]
 READ = SPEC["read"]["arguments"]
 
 
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("gateway", type=Path, help="companion executable")
+    parser.add_argument("--out", type=Path, help="keep the tested SDK archives in this directory")
+    return parser.parse_known_args(argv)
+
+
 def package_consumers(directory):
     # CI retains the actual archives installed by these tests.
-    out = Path(os.environ.get("CAISSON_SDK_OUT", directory / "packages")).resolve()
+    out = (OUT or directory / "packages").resolve()
     app = directory / "application"
     app.mkdir()
     compiler = build.build(out, directory / "build")
@@ -98,6 +108,26 @@ def failure(reason, code=None):
 
 def report(data):
     return {"ok": {"reported": data, "verified": False}}
+
+
+class Options(unittest.TestCase):
+    def test_out_flag_replaces_environment(self):
+        class Stop(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index, flags in enumerate(([], ["--out", str(root / "chosen")])):
+                directory = root / str(index)
+                directory.mkdir()
+                expected = root / "chosen" if flags else directory / "packages"
+                with self.subTest(flags=flags), \
+                        patch.dict(os.environ, {"CAISSON_SDK_OUT": str(root / "ignored")}), \
+                        patch(f"{__name__}.OUT", parse_args(["gateway", *flags])[0].out), \
+                        patch.object(build, "build", side_effect=Stop) as packaged:
+                    with self.assertRaises(Stop):
+                        package_consumers(directory)
+                    self.assertEqual(expected.resolve(), packaged.call_args.args[0])
 
 
 class Clients(unittest.TestCase):
@@ -367,5 +397,7 @@ class Clients(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    gateway.EXE = Path(sys.argv.pop(1)).resolve(strict=True)
-    unittest.main(verbosity=2)
+    options, remaining = parse_args(sys.argv[1:])
+    gateway.EXE = options.gateway.resolve(strict=True)
+    OUT = options.out
+    unittest.main(argv=[sys.argv[0], *remaining], verbosity=2)
