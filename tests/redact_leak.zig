@@ -25,7 +25,8 @@ fn holdsPartOf(memory: []const u8, secret: []const u8) bool {
     return false;
 }
 
-/// A real capability handle and age identity, whose shapes no built-in pattern matches.
+/// A real capability handle, whose shape no built-in pattern matches, and a real age identity,
+/// which is found with or without being registered.
 const RealSecrets = struct {
     handle_buf: [caisson.capability_handle.MAX_HANDLE_LEN]u8,
     handle_len: usize,
@@ -139,6 +140,8 @@ test "redact_leak: a registered secret split at any offset leaves no trace" {
 }
 
 test "redact_leak: an unregistered credential split at any offset leaves no trace" {
+    const real: RealSecrets = try .create();
+    try expectEverySplitRedacted("id: ", real.identity(), "\n", &.{});
     try expectEverySplitRedacted("a ", FAKE_GITHUB, " b", &.{});
     try expectEverySplitRedacted("Authorization: Bearer ", FAKE_BEARER, "\r\n", &.{});
     try expectEverySplitRedacted("key:\n", FAKE_PEM, "\n", &.{});

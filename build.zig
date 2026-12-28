@@ -160,7 +160,24 @@ const policy_modules = [_][]const u8{
     "redact",
 };
 
-/// One line appended to a policy module, and the text the purity guard must reject.
+/// Modules the policy modules import, directly or through each other. The purity guard rejects
+/// an import of a module on neither list.
+const policy_imports = [_][]const u8{
+    "wipe",
+    "bech32",
+    "hpke",
+    "stanza",
+    "stream",
+    "bundle",
+    "otp",
+    "vault",
+    "oauth",
+    "session",
+};
+
+const guarded_modules = policy_modules ++ policy_imports;
+
+/// One line appended to a guarded module, and the text the purity guard must reject.
 const Leak = struct { source: []const u8, rejected: []const u8 };
 
 const os_leaks = [_]Leak{
@@ -168,6 +185,16 @@ const os_leaks = [_]Leak{
     .{ .source = "const leak = std.Io.net.IpAddress;\n", .rejected = "std.Io.net" },
     .{ .source = "const leak = std.process.Environ;\n", .rejected = "std.process" },
 };
+
+/// OS access that the freestanding check cannot see, because that target compiles it out. It is
+/// added to `oauth`, which `broker` imports.
+const imported_leaks = [_]Leak{ .{
+    .source = "fn leak() ?[*:0]u8 { return if (@import(\"builtin\").os.tag == .freestanding) null else std.c.getenv(\"X\"); }\n",
+    .rejected = "@import(\"builtin\")",
+}, .{
+    .source = "fn leak(value: anytype) void { _ = value; _ = std.c.getenv(\"X\"); }\n",
+    .rejected = "std.c",
+} };
 
 /// Every other known way to spell OS access. One module is enough, because the guard is shared.
 const leak_spellings = [_]Leak{
@@ -193,6 +220,13 @@ const leak_spellings = [_]Leak{
     .{ .source = "const Io = std.Io; const I = Io;\n", .rejected = "Io" },
     .{ .source = "const leak = @import(\"builtin\").os;\n", .rejected = "@import(\"builtin\")" },
     .{ .source = "const leak = @import(\"root\");\n", .rejected = "@import(\"root\")" },
+    .{ .source = "const leak = @import(\"root.zig\").envelope;\n", .rejected = "@import(\"root.zig\")" },
+    .{ .source = "const leak = @import(\"envelope.zig\");\n", .rejected = "@import(\"envelope.zig\")" },
+    .{ .source = "const I = @FieldType(std.Random.IoSource, \"io\"); const leak = I.Dir;\n", .rejected = "@FieldType" },
+    .{ .source = "const leak = std.Random.IoSource;\n", .rejected = "std.Random.IoSource" },
+    .{ .source = "const R = std.Random; const leak = R.IoSource;\n", .rejected = "std.Random" },
+    .{ .source = "fn leak(io: std.Io) type { return @TypeOf(io).Dir; }\n", .rejected = "@TypeOf" },
+    .{ .source = "const leak = @typeInfo(std.Io.Writer);\n", .rejected = "@typeInfo" },
     .{ .source = "const leak = @import(\"../cmd/caisson/main.zig\");\n", .rejected = "@import(\"../cmd/caisson/main.zig\")" },
     .{ .source = "const leak = @cImport(@cInclude(\"stdlib.h\"));\n", .rejected = "@cImport" },
     .{ .source = "const leak = @extern(*const anyopaque, .{ .name = \"getenv\" });\n", .rejected = "@extern" },
@@ -200,7 +234,7 @@ const leak_spellings = [_]Leak{
     .{ .source = "fn leak() void { asm volatile (\"syscall\"); }\n", .rejected = "asm" },
 };
 
-/// Compiles the purity guard over a real policy module. With `leaks`, the step passes only when
+/// Compiles the purity guard over a real guarded module. With `leaks`, the step passes only when
 /// the compiler reports exactly one guard error per leak, each naming the rejected text.
 fn addPurityGuard(b: *std.Build, name: []const u8, leaks: []const Leak) *std.Build.Step {
     const sources = b.allocator.alloc([]const u8, leaks.len) catch @panic("OOM");
@@ -217,6 +251,7 @@ fn addPurityGuard(b: *std.Build, name: []const u8, leaks: []const Leak) *std.Bui
     }.lessThan);
     const options = b.addOptions();
     options.addOption([]const u8, "module", name);
+    options.addOption([]const []const u8, "guarded_modules", &guarded_modules);
     options.addOption([]const []const u8, "leaks", sources);
     const mod = b.createModule(.{
         .root_source_file = b.path("tools/purity_guard.zig"),
@@ -653,16 +688,18 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
-    // Pure policy modules must not reach files, sockets or the environment. The positive
-    // controls compile each real module, and the negative controls add one leak at a time.
+    // Pure policy modules must not reach files, sockets or the environment, not even through a
+    // module they import. The positive controls compile each real module, and the negative
+    // controls add one leak at a time.
     const leak_control_step = b.step(
         "test-leak-control",
         "Prove OS access in a pure policy module fails to compile",
     );
-    for (policy_modules) |name| {
+    for (guarded_modules) |name| {
         leak_control_step.dependOn(addPurityGuard(b, name, &.{}));
         leak_control_step.dependOn(addPurityGuard(b, name, &os_leaks));
     }
+    leak_control_step.dependOn(addPurityGuard(b, "oauth", &imported_leaks));
     leak_control_step.dependOn(addPurityGuard(b, "audit_log", &leak_spellings));
     for (freestanding_leaks) |leak| {
         leak_control_step.dependOn(addFreestandingLeak(b, freestanding_target, leak));
