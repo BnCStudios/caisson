@@ -8,7 +8,7 @@
 //! workspace and the secrets. Unredacted input is held in the workspace, which is wiped as
 //! soon as each byte is decided. The redactor itself keeps the first byte of each registered
 //! secret, the last byte it decided, and the label of a PEM block while that block is open.
-//! These are wiped, along with the workspace, on `finish`, `deinit` or a failed write.
+//! These are wiped, along with the workspace, on `finish`, `deinit` or a failure of `out`.
 //!
 //! Limits:
 //! - Exact secrets match byte for byte. Base64, percent-encoded, JSON-escaped or
@@ -236,8 +236,8 @@ pub const Redactor = struct {
     }
 
     /// Wipes the workspace and the state. Without a `finish`, anything still buffered is
-    /// dropped, never written. After a `finish` or a failure both are already wiped, and this
-    /// leaves them alone.
+    /// dropped, never written. After a `finish` or a failure of `out` both are already
+    /// wiped, and this leaves them alone.
     pub fn deinit(r: *Redactor) void {
         if (r.status == .open) r.close(.failed);
     }

@@ -196,6 +196,15 @@ const imported_leaks = [_]Leak{ .{
     .rejected = "std.c",
 } };
 
+/// Uses of a forbidden builtin other than the exact one reviewed in that module.
+const hpke_leaks = [_]Leak{
+    .{ .source = "fn leak(io: std.Io) type { return @TypeOf(io).Dir; }\n", .rejected = "@TypeOf" },
+    .{ .source = "fn leak(affine: std.Io) type { return @TypeOf(affine).Dir; }\n", .rejected = "@TypeOf" },
+};
+const wipe_leaks = [_]Leak{
+    .{ .source = "fn leak(T: type) type { return @typeInfo(T).pointer.child; }\n", .rejected = "@typeInfo" },
+};
+
 /// Every other known way to spell OS access. One module is enough, because the guard is shared.
 const leak_spellings = [_]Leak{
     .{ .source = "const leak = std.fs;\n", .rejected = "std.fs" },
@@ -700,6 +709,8 @@ pub fn build(b: *std.Build) void {
         leak_control_step.dependOn(addPurityGuard(b, name, &os_leaks));
     }
     leak_control_step.dependOn(addPurityGuard(b, "oauth", &imported_leaks));
+    leak_control_step.dependOn(addPurityGuard(b, "hpke", &hpke_leaks));
+    leak_control_step.dependOn(addPurityGuard(b, "wipe", &wipe_leaks));
     leak_control_step.dependOn(addPurityGuard(b, "audit_log", &leak_spellings));
     for (freestanding_leaks) |leak| {
         leak_control_step.dependOn(addFreestandingLeak(b, freestanding_target, leak));

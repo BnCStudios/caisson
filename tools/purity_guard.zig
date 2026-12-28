@@ -60,12 +60,13 @@ const forbidden_builtins = [_][]const u8{
     "@cUndef",    "@embedFile", "@extern",  "@field",   "@typeInfo",
 };
 
-/// Reviewed uses of a forbidden builtin, by module. Neither module is given an `Io`.
-const reviewed_builtins = [_][2][]const u8{
+/// Reviewed uses of a forbidden builtin. Only these exact tokens pass, in that module alone.
+const reviewed_uses = [_]struct { module: []const u8, tokens: []const []const u8 }{
     // `std` does not export the type of a P-256 affine point, which has to be wiped.
-    .{ "hpke", "@TypeOf" },
-    // `containsPointer` inspects the type of the value to wipe.
-    .{ "wipe", "@typeInfo" },
+    .{ .module = "hpke", .tokens = &.{ "@TypeOf", "(", "affine", ")", ",", "&", "affine", ")", ";" } },
+    // `containsPointer` inspects the type of the value to wipe. The first prong makes the
+    // whole switch a bool, so it cannot return a type.
+    .{ .module = "wipe", .tokens = &.{ "@typeInfo", "(", "T", ")", ")", "{", ".", "pointer", "=>", "true", "," } },
 };
 
 /// Listed namespaces a module may bind to their own name, as in `const Io = std.Io;`.
@@ -242,7 +243,11 @@ fn checkUse(text: [:0]const u8, annotation: bool) Use {
         if (std.mem.eql(u8, builtin, "@import")) {
             return .{ .allowed = readGuardedImport(&tokens), .end = tokens.index };
         }
-        return .{ .allowed = isListed(&reviewed_builtins, options.module, builtin), .end = first.loc.end };
+        for (reviewed_uses) |use| {
+            if (!std.mem.eql(u8, use.module, options.module) or !std.mem.eql(u8, use.tokens[0], builtin)) continue;
+            if (readAll(&tokens, use.tokens[1..])) return .{ .end = tokens.index, .allowed = true };
+        }
+        return reject;
     }
     if (first.tag != .identifier) return reject;
 
@@ -266,7 +271,7 @@ fn checkUse(text: [:0]const u8, annotation: bool) Use {
         if (!std.mem.eql(u8, pair[0], namespace)) continue;
         const member = readMember(&tokens) orelse
             return .{ .end = tokens.index, .allowed = annotation and contains(&annotations, namespace) };
-        return .{ .end = tokens.index, .allowed = isListed(&allowed_members, namespace, member) };
+        return .{ .end = tokens.index, .allowed = isListed(namespace, member) };
     }
     return .{ .end = tokens.index, .allowed = false };
 }
@@ -304,9 +309,9 @@ fn readGuardedImport(tokens: *std.zig.Tokenizer) bool {
         contains(options.guarded_modules, name[0 .. name.len - ".zig".len]);
 }
 
-fn isListed(pairs: []const [2][]const u8, owner: []const u8, name: []const u8) bool {
-    for (pairs) |pair| {
-        if (std.mem.eql(u8, pair[0], owner) and std.mem.eql(u8, pair[1], name)) return true;
+fn isListed(namespace: []const u8, name: []const u8) bool {
+    for (allowed_members) |pair| {
+        if (std.mem.eql(u8, pair[0], namespace) and std.mem.eql(u8, pair[1], name)) return true;
     }
     return false;
 }
