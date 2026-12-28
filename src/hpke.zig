@@ -503,7 +503,8 @@ pub const DhkemP256 = struct {
         var shared_point = pk_r_point.mul(sk_e_copy, .big) catch return error.EncapsFailed;
         defer wipe.value(P256, &shared_point);
         var affine = shared_point.affineCoordinates();
-        defer wipe.value(@TypeOf(affine), &affine);
+        defer wipe.value(P256.Fe, &affine.x);
+        defer wipe.value(P256.Fe, &affine.y);
         var dh = affine.x.toBytes(.big);
         defer wipe.array(32, &dh);
 
@@ -538,7 +539,8 @@ pub const DhkemP256 = struct {
         var shared_point = pk_e_point.mul(sk_r_copy, .big) catch return error.DecapsFailed;
         defer wipe.value(P256, &shared_point);
         var affine = shared_point.affineCoordinates();
-        defer wipe.value(@TypeOf(affine), &affine);
+        defer wipe.value(P256.Fe, &affine.x);
+        defer wipe.value(P256.Fe, &affine.y);
         var dh = affine.x.toBytes(.big);
         defer wipe.array(32, &dh);
 

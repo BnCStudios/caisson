@@ -76,8 +76,8 @@ audit always runs every test.
 zig build test-cli -Dtest-filter=cmd_seal
 ```
 
-`zig build test-leak-control` also ignores it. That step checks that a policy module
-fails to compile if it reaches files, sockets or the environment.
+`zig build test-leak-control` also ignores it. That step checks that a policy module, and
+every module it imports, fails to compile if it reaches files, sockets or the environment.
 
 `zig build test-mutants` ignores `-Dtest-filter`. It has its own filter, which matches
 part of a mutant ID:
@@ -187,7 +187,8 @@ try caisson.redact.layer(out, &workspace, &secrets, token, report);
 ```
 
 It finds the secrets you register, even when one is split across writes or flushes. It
-also finds GitHub, AWS and `sk-` keys, bearer tokens and PEM private keys by their shape.
+also finds age identities, GitHub, AWS and `sk-` keys, bearer tokens and PEM private keys
+by their shape.
 A flush holds back a tail that could be the start of a secret until more output or the
 end of the stream.
 

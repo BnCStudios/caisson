@@ -1,13 +1,14 @@
 //! A streaming `std.Io.Writer` wrapper that replaces secrets with `MARKER`.
 //!
 //! It finds the exact secrets the caller registers, and text shaped like a common
-//! credential: GitHub, AWS and `sk-` keys, bearer tokens and PEM private keys. The
-//! output does not depend on how the input was split into writes or flushes.
+//! credential: age identities, GitHub, AWS and `sk-` keys, bearer tokens and PEM private
+//! keys. The output does not depend on how the input was split into writes or flushes.
 //!
 //! Nothing here allocates, so there is no out-of-memory path. The caller owns the
 //! workspace and the secrets. Unredacted input is held in the workspace, which is wiped as
-//! soon as each byte is decided. The redactor itself keeps only the last byte, and the
-//! label of a PEM block while that block is open.
+//! soon as each byte is decided. The redactor itself keeps the first byte of each registered
+//! secret, the last byte it decided, and the label of a PEM block while that block is open.
+//! These are wiped, along with the workspace, on `finish`, `deinit` or a failure of `out`.
 //!
 //! Limits:
 //! - Exact secrets match byte for byte. Base64, percent-encoded, JSON-escaped or
@@ -95,6 +96,9 @@ const patterns = [_]Pattern{
     .{ .prefix = "github_pat_", .class = Class.word },
     .{ .prefix = "AKIA", .class = Class.upper_digit },
     .{ .prefix = "ASIA", .class = Class.upper_digit },
+    // Caisson's own age identities, post-quantum and X25519. Both are always uppercase.
+    .{ .prefix = "AGE-SECRET-KEY-PQ-1", .class = Class.upper_digit },
+    .{ .prefix = "AGE-SECRET-KEY-1", .class = Class.upper_digit },
     .{ .prefix = "sk-", .class = Class.word_dash, .strict_in_word = true },
 };
 
@@ -109,7 +113,7 @@ const Match = union(enum) {
     len: usize,
 };
 
-/// Everything carried between pumps. It has no pointers, so it can be wiped as a value.
+/// Everything carried between pumps. It has no pointers, so `close` wipes it as a value.
 const State = struct {
     /// Bytes from here on that belong to a matched exact secret or PEM line.
     cover: usize = 0,
@@ -231,9 +235,9 @@ pub const Redactor = struct {
         r.close(.finished);
     }
 
-    /// Wipes the workspace. Without a `finish`, anything still buffered is dropped, never
-    /// written. After a `finish` or a failure the workspace is already wiped, and this
-    /// leaves it alone.
+    /// Wipes the workspace and the state. Without a `finish`, anything still buffered is
+    /// dropped, never written. After a `finish` or a failure of `out` both are already
+    /// wiped, and this leaves them alone.
     pub fn deinit(r: *Redactor) void {
         if (r.status == .open) r.close(.failed);
     }
@@ -560,6 +564,9 @@ const T = struct {
     const pat = "github" ++ "_pat_" ++ "11AAAA_bbbbCCCC_dddd";
     const akia = "AK" ++ "IA" ++ "ABCDEFGHIJKLMNOP";
     const asia = "AS" ++ "IA" ++ "0123456789ABCDEF";
+    const age_body = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L";
+    const age = "AGE-SECRET" ++ "-KEY-1" ++ age_body;
+    const age_pq = "AGE-SECRET" ++ "-KEY-PQ-1" ++ age_body;
     const sk = "s" ++ "k-" ++ "proj-abc_DEF-0123456789";
     const pem_body = "\nMIIabc+/=\nAKIA\n";
     inline fn pem(comptime kind: []const u8) []const u8 {
@@ -629,6 +636,10 @@ const corpus = [_]Case{
     .{ .in = "risk-management-of-something", .out = "risk-management-of-something" },
     .{ .in = "%3D" ++ T.sk ++ "!", .out = "%3D" ++ M ++ "!" },
     .{ .in = "sk-short sk-", .out = "sk-short sk-" },
+    // Age identities.
+    .{ .in = "id=" ++ T.age ++ "\n" ++ T.age_pq ++ "\n", .out = "id=" ++ M ++ "\n" ++ M ++ "\n" },
+    .{ .in = "AGE-SECRET-KEY-1QPZRY9X8GF2TVDW x", .out = "AGE-SECRET-KEY-1QPZRY9X8GF2TVDW x" },
+    .{ .in = "AGE-SECRET-KEY-PQ-2 AGE-SECRET-KEY-", .out = "AGE-SECRET-KEY-PQ-2 AGE-SECRET-KEY-" },
     // A token that starts inside another one widens what the run accepts.
     .{ .in = T.akia ++ T.ghp ++ " x", .out = M ++ " x" },
     .{ .secrets = &.{"D tail"}, .in = T.ghp ++ " tail " ++ T.ghp, .out = M ++ " " ++ M },
@@ -815,6 +826,7 @@ test "redact: random mixes of every pattern do not depend on write boundaries" {
     const pieces = [_][]const u8{
         T.ghp,        T.ghs_jwt,     T.pat,                           T.akia,
         T.sk,         "gh" ++ "p_",  "sk-",                           "AKIA",
+        T.age,        T.age_pq,      "AGE-SECRET-KEY-",               "PQ-1",
         "Bearer ",    "bearer\t",    "-----BEGIN RSA PRIVATE KEY",    "-----",
         "-----END ",  "PRIVATE KEY", "-----END RSA PRIVATE KEY-----", "Zebra",
         "Zeb",        "bra 123",     " ",                             "\n",
@@ -1005,6 +1017,32 @@ test "redact: the label of a PEM block is wiped when the block closes" {
     try testing.expect(wipe.isAllZero(&r.state.pem_label));
     try testing.expectEqual(0, r.state.pem_label_len);
     try testing.expectEqualStrings(M, out.buffered());
+}
+
+test "redact: the retained state is wiped on finish, deinit and failure" {
+    const End = enum { finish, deinit, failure };
+    for ([_]End{ .finish, .deinit, .failure }) |end| {
+        var sink: Sink = .{ .buf = &test_output };
+        var ws: [workspaceLen(&.{})]u8 = undefined;
+        var r: Redactor = try .init(&sink.writer, &ws, &.{ "hunter2", "swordfish" });
+        defer r.deinit();
+        try r.writer.writeAll("-----BEGIN SENSITIVE PRIVATE KEY-----body");
+        try r.writer.flush();
+        // All of this has to be gone below.
+        try testing.expect(r.state.first.isSet('h') and r.state.first.isSet('s'));
+        try testing.expectEqualStrings("SENSITIVE PRIVATE KEY", r.state.pem_label[0..r.state.pem_label_len]);
+        try testing.expectEqual('y', r.state.prev);
+
+        switch (end) {
+            .finish => try r.finish(),
+            .deinit => r.deinit(),
+            .failure => {
+                sink.fail_flush = true;
+                try testing.expectError(error.WriteFailed, r.writer.flush());
+            },
+        }
+        try testing.expect(wipe.isAllZero(std.mem.asBytes(&r.state)));
+    }
 }
 
 test "redact: deinit without finish wipes and writes nothing more" {

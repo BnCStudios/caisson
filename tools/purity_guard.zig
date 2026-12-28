@@ -1,9 +1,12 @@
 //! Fails compilation when a pure policy module can reach an operating system API.
 //!
-//! `build.zig` compiles this file once per policy module. `policy_source` is the module's real
+//! `build.zig` compiles this file once per guarded module. `policy_source` is the module's real
 //! source, and every string in `leaks` is appended to that source in its own check, so a leak
 //! control proves the guard rejects that leak in that module. Compiling for freestanding cannot
 //! show this alone: naming `std.fs` or `std.Io.net` there is legal until something calls it.
+//!
+//! A guarded module may import only other guarded modules, so everything a policy module can
+//! reach through imports is scanned too.
 //!
 //! `std` is an allowlist. A new use has to be added below, where a reviewer sees it.
 const std = @import("std");
@@ -13,19 +16,31 @@ const policy_source = @embedFile("policy_source");
 
 /// Namespaces that reach nothing outside the process, unless the caller hands them an `Io`.
 const allowed_namespaces = [_][]const u8{
-    "Random", "ascii", "base64", "bit_set", "fmt", "math", "mem",
+    "ascii", "base64", "bit_set", "fmt", "math", "mem",
 };
 
 /// Namespaces that mix pure code with OS access, so each member is listed.
 const allowed_members = [_][2][]const u8{
     .{ "Io", "Reader" },
     .{ "Io", "Writer" },
+    .{ "Io", "failing" },
+    .{ "Random", "DefaultPrng" },
+    .{ "crypto", "aead" },
+    .{ "crypto", "auth" },
+    .{ "crypto", "ecc" },
     .{ "crypto", "hash" },
+    .{ "crypto", "kdf" },
+    .{ "crypto", "kem" },
+    .{ "crypto", "pwhash" },
+    .{ "crypto", "secureZero" },
     .{ "crypto", "sign" },
     .{ "crypto", "timing_safe" },
     .{ "debug", "assert" },
     .{ "hash", "Wyhash" },
+    .{ "heap", "FixedBufferAllocator" },
+    .{ "json", "Scanner" },
     .{ "meta", "isError" },
+    .{ "testing", "Reader" },
     .{ "testing", "allocator" },
     .{ "testing", "expect" },
     .{ "testing", "expectEqual" },
@@ -34,10 +49,23 @@ const allowed_members = [_][2][]const u8{
     .{ "testing", "expectError" },
 };
 
-/// Builtins that reach foreign code, or that can name a declaration without spelling it.
+/// Types a module may use only to annotate a value its caller supplies, as in `io: std.Io`.
+/// Anywhere else the bare name could become an alias, and `std.Random.IoSource` leads to `Io`.
+const annotations = [_][]const u8{ "Io", "Random" };
+
+/// Builtins that reach foreign code, that can name a declaration without spelling it, or that
+/// can turn a value such as `io` back into its type.
 const forbidden_builtins = [_][]const u8{
-    "@cDefine", "@cImport", "@cInclude", "@cUndef", "@embedFile", "@extern", "@field",
+    "@FieldType", "@TypeOf",    "@cDefine", "@cImport", "@cInclude",
+    "@cUndef",    "@embedFile", "@extern",  "@field",   "@typeInfo",
 };
+
+/// The one reviewed use of a forbidden builtin: `containsPointer` in `wipe` inspects the type of
+/// the value to wipe. Only these exact tokens pass. The first prong makes the whole switch a
+/// bool, so it cannot return a type, but review any change to its other prongs.
+const reviewed_module = "wipe";
+const reviewed_builtin = "@typeInfo";
+const reviewed_rest = [_][]const u8{ "(", "T", ")", ")", "{", ".", "pointer", "=>", "true", "," };
 
 /// Listed namespaces a module may bind to their own name, as in `const Io = std.Io;`.
 const bindable = [_][]const u8{ "Io", "testing" };
@@ -141,13 +169,21 @@ fn Scan(comptime source_len: usize) type {
                     '\'' => at = literalEnd(&self.char_marks, self.source, start),
                     else => {
                         const end = @min(start + MAX_USE, source_len);
-                        const use = checkUse(self.source[start..end] ++ "");
+                        const use = checkUse(self.source[start..end] ++ "", self.isAnnotation(start));
                         at = start + use.end;
                         if (!use.allowed) return .{ .start = start, .end = at };
                     },
                 }
             }
             return null;
+        }
+
+        /// Whether the name at `start` follows a colon on the same line. Looking past the line
+        /// could find the colon in a comment.
+        fn isAnnotation(self: *const Self, start: usize) bool {
+            var at = start;
+            while (at > 0 and self.source[at - 1] == ' ') at -= 1;
+            return at > 0 and self.source[at - 1] == ':';
         }
 
         fn lineAt(self: *const Self, offset: usize) usize {
@@ -196,12 +232,19 @@ fn Scan(comptime source_len: usize) type {
 const Use = struct { end: usize, allowed: bool };
 
 /// Judges the watched word at the start of `text`.
-fn checkUse(text: [:0]const u8) Use {
+fn checkUse(text: [:0]const u8, annotation: bool) Use {
     var tokens: std.zig.Tokenizer = .init(text);
     const first = tokens.next();
     const reject: Use = .{ .end = first.loc.end, .allowed = false };
-    if (first.tag == .builtin and std.mem.eql(u8, text[0..first.loc.end], "@import")) {
-        return .{ .allowed = readSiblingImport(&tokens), .end = tokens.index };
+    if (first.tag == .builtin) {
+        const builtin = text[0..first.loc.end];
+        if (std.mem.eql(u8, builtin, "@import")) {
+            return .{ .allowed = readGuardedImport(&tokens), .end = tokens.index };
+        }
+        if (std.mem.eql(u8, options.module, reviewed_module) and
+            std.mem.eql(u8, builtin, reviewed_builtin) and
+            readAll(&tokens, &reviewed_rest)) return .{ .end = tokens.index, .allowed = true };
+        return reject;
     }
     if (first.tag != .identifier) return reject;
 
@@ -223,7 +266,11 @@ fn checkUse(text: [:0]const u8) Use {
     if (contains(&allowed_namespaces, namespace)) return .{ .end = tokens.index, .allowed = true };
     for (allowed_members) |pair| {
         if (!std.mem.eql(u8, pair[0], namespace)) continue;
-        const member = readMember(&tokens) orelse break;
+        const member = readMember(&tokens) orelse
+            return .{
+                .end = tokens.index,
+                .allowed = annotation and contains(&annotations, namespace) and endsAnnotation(tokens),
+            };
         return .{ .end = tokens.index, .allowed = isListed(namespace, member) };
     }
     return .{ .end = tokens.index, .allowed = false };
@@ -250,15 +297,26 @@ fn readMember(tokens: *std.zig.Tokenizer) ?[]const u8 {
     return ahead.buffer[name.loc.start..name.loc.end];
 }
 
-/// Accepts `("name.zig")` in the same directory. Rejects named modules such as `builtin`.
-fn readSiblingImport(tokens: *std.zig.Tokenizer) bool {
+/// Whether the type of a parameter or field ends here. A member hidden behind a comment longer
+/// than `MAX_USE` looks like the end of the text, so that does not count.
+fn endsAnnotation(after: std.zig.Tokenizer) bool {
+    var tokens = after;
+    return switch (tokens.next().tag) {
+        .comma, .r_paren => true,
+        else => false,
+    };
+}
+
+/// Accepts `("name.zig")` for a guarded module. Rejects every other file, such as `root.zig`,
+/// and named modules such as `builtin`.
+fn readGuardedImport(tokens: *std.zig.Tokenizer) bool {
     const open = tokens.next();
     const path = tokens.next();
     const close = tokens.next();
     if (open.tag != .l_paren or path.tag != .string_literal or close.tag != .r_paren) return false;
     const name = tokens.buffer[path.loc.start + 1 .. path.loc.end - 1];
-    if (!std.mem.endsWith(u8, name, ".zig")) return false;
-    return std.mem.indexOfAny(u8, name, "/\\") == null;
+    return std.mem.endsWith(u8, name, ".zig") and
+        contains(options.guarded_modules, name[0 .. name.len - ".zig".len]);
 }
 
 fn isListed(namespace: []const u8, name: []const u8) bool {
