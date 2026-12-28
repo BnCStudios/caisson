@@ -16,7 +16,8 @@
 //!   matched in variable time.
 //! - Patterns are heuristics. They can miss a credential and can redact harmless text,
 //!   such as a long word after "Bearer ".
-//! - A PEM private key without its END line redacts everything to the end of the stream.
+//! - A PEM private key without an END line for the same label redacts everything to the
+//!   end of the stream.
 //! - Work per byte grows with the lengths of the secrets that start with that byte.
 
 const std = @import("std");
@@ -119,6 +120,9 @@ const State = struct {
     bearer: u8 = 0,
     prev: u8 = 0,
     in_pem: bool = false,
+    /// Label of the open PEM block. Only an END line with the same label closes it.
+    pem_label: [MAX_PEM_LABEL]u8 = @splat(0),
+    pem_label_len: usize = 0,
     /// The last consumed byte was redacted, so its marker is already written.
     redacting: bool = false,
     /// First bytes of the exact secrets.
@@ -314,6 +318,7 @@ pub const Redactor = struct {
 
     /// Decides the bytes before `limit`, up to the first one that needs more input.
     /// Forwards the clean ones, moves the rest to the front and wipes the vacated end.
+    /// Bytes from `limit` on may still change, so they decide nothing.
     fn pump(r: *Redactor, limit: usize, eof: bool) Io.Writer.Error!void {
         const s = &r.state;
         const buf = r.writer.buffer[0..r.writer.end];
@@ -330,7 +335,7 @@ pub const Redactor = struct {
                 s.prev = buf[i - 1];
                 continue;
             }
-            const redacted = r.step(buf[i..], eof) orelse break;
+            const redacted = r.step(buf[i..limit], eof) orelse break;
             if (redacted and !s.redacting) {
                 r.emit(buf[clean_start..i]) catch return r.fail();
                 r.emit(MARKER) catch return r.fail();
@@ -363,8 +368,11 @@ pub const Redactor = struct {
 
         if (s.in_pem) {
             const end_len = resolve(matchPem(rest, PEM_END), eof) orelse return null;
-            s.cover = @max(s.cover, exact, end_len);
-            if (end_len > 0) s.in_pem = false;
+            s.cover = @max(s.cover, exact);
+            if (end_len > 0 and std.mem.eql(u8, pemLabel(rest, PEM_END, end_len), s.pem_label[0..s.pem_label_len])) {
+                s.cover = @max(s.cover, end_len);
+                s.in_pem = false;
+            }
             s.consume(c);
             return true;
         }
@@ -398,6 +406,9 @@ pub const Redactor = struct {
         s.token_min = @max(s.token_min, token_len);
         if (begin_len > 0) {
             s.in_pem = true;
+            const label = pemLabel(rest, PEM_BEGIN, begin_len);
+            @memcpy(s.pem_label[0..label.len], label);
+            s.pem_label_len = label.len;
             s.token_class = 0;
             s.token_min = 0;
         }
@@ -508,6 +519,11 @@ fn matchPem(rest: []const u8, comptime head: []const u8) Match {
         .len => |dashes| .{ .len = head.len + n + dashes },
         else => |m| m,
     };
+}
+
+/// The label of a line that `matchPem` found to be `len` bytes long.
+fn pemLabel(rest: []const u8, comptime head: []const u8, len: usize) []const u8 {
+    return rest[head.len .. len - PEM_DASHES.len];
 }
 
 /// Runs `body(context, writer)` with a writer that redacts into `out`, then finishes it.
@@ -629,6 +645,9 @@ const corpus = [_]Case{
     .{ .in = T.pem("CERTIFICATE"), .out = T.pem("CERTIFICATE") },
     .{ .in = T.pem("PRIVATE KEY INFO"), .out = T.pem("PRIVATE KEY INFO") },
     .{ .in = "x-----BEGIN RSA PRIVATE KEY-----\nabc -----END CERTIFICATE----- d", .out = "x" ++ M },
+    // Another key's END line does not close the block. Its own does.
+    .{ .in = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END EC PRIVATE KEY-----\ndef\n", .out = M },
+    .{ .in = "-----BEGIN RSA PRIVATE KEY-----\n" ++ T.pem("PRIVATE KEY") ++ "\n-----END RSA PRIVATE KEY----- x", .out = M ++ " x" },
     .{ .in = "-----BEGIN PRIVATE KEY----", .out = "-----BEGIN PRIVATE KEY----" },
     .{ .in = "------BEGIN PRIVATE KEY-----x", .out = "-" ++ M },
     .{ .in = T.pem(repeat("A", 53) ++ "PRIVATE KEY") ++ ".", .out = M ++ "." },
@@ -923,6 +942,20 @@ test "redact: rebase keeps the preserved bytes and fails when they cannot fit" {
     try testing.expectError(error.WriteFailed, r.writer.writableSliceGreedyPreserve(4, len));
     try r.finish();
     try testing.expectEqualStrings(repeat(".", len - 4) ++ "keep", out.buffered());
+}
+
+test "redact: rebase decides nothing from preserved bytes the caller can still change" {
+    var out: Io.Writer = .fixed(&test_output);
+    const len = comptime workspaceLen(&.{});
+    var ws: [len]u8 = undefined;
+    var r: Redactor = try .init(&out, &ws, &.{"hunter2"});
+    defer r.deinit();
+    try r.writer.writeAll(repeat(".", len - 7) ++ "hunterX");
+    _ = try r.writer.writableSliceGreedyPreserve(1, 10);
+    try testing.expectEqualStrings("hunterX", r.writer.buffered());
+    r.writer.buffered()[6] = '2';
+    try r.finish();
+    try testing.expectEqualStrings(repeat(".", len - 7) ++ M, out.buffered());
 }
 
 test "redact: flush forwards decided bytes and holds only the ambiguous tail" {
