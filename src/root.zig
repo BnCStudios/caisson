@@ -19,6 +19,7 @@ pub const ssh_agent = @import("ssh_agent.zig");
 pub const grant = @import("grant.zig");
 pub const envelope = @import("envelope.zig");
 pub const github_app = @import("github_app.zig");
+pub const redact = @import("redact.zig");
 
 comptime {
     // Reference every file with tests here. Inside a test block, a test filter would hide them.
@@ -44,6 +45,7 @@ comptime {
         _ = grant;
         _ = envelope;
         _ = github_app;
+        _ = redact;
     }
 }
 
