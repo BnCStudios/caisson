@@ -23,6 +23,7 @@ pub const ExecArgs = struct {
     passphrase_env: ?[]const u8 = null,
     revocations_path: ?[]const u8 = null,
     broker_upstream: ?[]const u8 = null,
+    broker_port: ?u16 = null,
     child_argv: []const []const u8,
 };
 
@@ -61,8 +62,19 @@ pub fn parseLoopbackUpstream(raw: []const u8) !LoopbackTarget {
     return .{ .ipv4 = ipv4, .port = hp.port };
 }
 
+/// Parses the broker's listen URL, which must be exactly `http://127.0.0.1:<port>`.
+pub fn parseBrokerUrl(raw: []const u8) !u16 {
+    const prefix = "http://127.0.0.1:";
+    if (!std.mem.startsWith(u8, raw, prefix)) return error.InvalidBrokerUrl;
+    const digits = raw[prefix.len..];
+    for (digits) |c| if (!std.ascii.isDigit(c)) return error.InvalidBrokerUrl;
+    const port = std.fmt.parseInt(u16, digits, 10) catch return error.InvalidBrokerUrl;
+    if (port == 0) return error.InvalidBrokerUrl;
+    return port;
+}
+
 /// Parses:
-/// `caisson exec --manifest <file> --dir <vault-dir> [-k <id>] [--passphrase-env <ENV>] [--revocations <rev.bin>] [--broker-upstream <127.0.0.1:port>] -- <cmd> [args...]`
+/// `caisson exec --manifest <file> --dir <vault-dir> [-k <id>] [--passphrase-env <ENV>] [--revocations <rev.bin>] [--broker-url <http://127.0.0.1:port>] [--broker-upstream <127.0.0.1:port>] -- <cmd> [args...]`
 pub fn parseExecArgs(args: []const []const u8) !ExecArgs {
     var manifest_path: ?[]const u8 = null;
     var vault_dir: ?[]const u8 = null;
@@ -73,6 +85,7 @@ pub fn parseExecArgs(args: []const []const u8) !ExecArgs {
     var passphrase_env: ?[]const u8 = null;
     var revocations_path: ?[]const u8 = null;
     var broker_upstream: ?[]const u8 = null;
+    var broker_port: ?u16 = null;
 
     var i: usize = 2;
     while (i < args.len) {
@@ -119,6 +132,10 @@ pub fn parseExecArgs(args: []const []const u8) !ExecArgs {
             _ = try parseLoopbackUpstream(args[i + 1]);
             broker_upstream = args[i + 1];
             i += 2;
+        } else if (std.mem.eql(u8, arg, "--broker-url")) {
+            if (i + 1 >= args.len) return error.MissingFlagValue;
+            broker_port = try parseBrokerUrl(args[i + 1]);
+            i += 2;
         } else if (std.mem.eql(u8, arg, "--")) {
             i += 1;
             break;
@@ -143,6 +160,7 @@ pub fn parseExecArgs(args: []const []const u8) !ExecArgs {
         .passphrase_env = passphrase_env,
         .revocations_path = revocations_path,
         .broker_upstream = broker_upstream,
+        .broker_port = broker_port,
         .child_argv = args[i..],
     };
 }
@@ -585,6 +603,20 @@ pub const ActiveSocketSlot = struct {
     }
 };
 
+/// Listens on `port`, or on any free port for 0. Refuses a port that already has a listener,
+/// because `listen` can share one: always on Windows, and with `reuse_address` on POSIX. That
+/// option is still needed, since closed connections can hold a POSIX port for a minute.
+fn listenLoopback(io: Io, port: u16) !Io.net.Server {
+    const addr: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+    if (port != 0) {
+        if (addr.connect(io, .{ .mode = .stream })) |other| {
+            other.close(io);
+            return error.AddressInUse;
+        } else |err| if (err != error.ConnectionRefused) return err;
+    }
+    return addr.listen(io, .{ .reuse_address = true });
+}
+
 const LoopbackBroker = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -634,14 +666,14 @@ const LoopbackBroker = struct {
         leases: *caisson.lease.LeaseTable,
         secrets: *BrokerSecretMap,
         upstream_override_raw: ?[]const u8,
+        listen_port: u16,
     ) !*LoopbackBroker {
         const parsed_override: ?LoopbackTarget = if (upstream_override_raw) |raw|
             try parseLoopbackUpstream(raw)
         else
             null;
 
-        const addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        var server = try addr.listen(io, .{ .reuse_address = true });
+        var server = try listenLoopback(io, listen_port);
         errdefer server.deinit(io);
 
         const bound_port = server.socket.address.getPort();
@@ -1264,6 +1296,10 @@ pub fn runExecCommand(
     defer gpa.destroy(manifest);
     try caisson.lease.Manifest.parse(manifest_raw, manifest);
     try validateExecManifest(manifest, isBlockedEnvKeyFn);
+    // The child learns the broker address only from its own arguments, so the caller must choose it.
+    for (manifest.entrySlice()) |*entry| {
+        if (entry.kind == .brokered_origin and parsed.broker_port == null) return error.MissingBrokerUrl;
+    }
 
     const now_unix = store.nowUnix(io);
 
@@ -1615,11 +1651,8 @@ pub fn runExecCommand(
 
     // Start loopback HTTP broker and/or local SSH agent listener only when needed.
     if (need_broker) {
-        const b = try LoopbackBroker.start(gpa, io, leases, broker_secrets, parsed.broker_upstream);
-        broker = b;
-        var url_buf: [64]u8 = undefined;
-        const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}", .{b.port});
-        try child_env.put("CAISSON_BROKER_URL", url);
+        const port = parsed.broker_port orelse return error.MissingBrokerUrl;
+        broker = try LoopbackBroker.start(gpa, io, leases, broker_secrets, parsed.broker_upstream, port);
     }
 
     if (need_ssh_agent) {
@@ -1972,6 +2005,85 @@ test "parseExecArgs rejects non-loopback upstream and option-shaped passphrase e
     try std.testing.expectEqualStrings("MY_PASS", ok.passphrase_env.?);
 }
 
+test "parseExecArgs accepts only an exact loopback --broker-url" {
+    const ok = try parseExecArgs(&.{ "caisson", "exec", "--manifest", "m.txt", "--dir", "v", "--broker-url", "http://127.0.0.1:8081", "--", "true" });
+    try std.testing.expectEqual(@as(?u16, 8081), ok.broker_port);
+    for ([_][]const u8{
+        "",
+        "127.0.0.1:8081",
+        "https://127.0.0.1:8081",
+        "http://203.0.113.10:8081",
+        "http://localhost:8081",
+        "http://127.0.0.1",
+        "http://127.0.0.1:",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:65536",
+        "http://127.0.0.1:+80",
+        "http://127.0.0.1:8081/",
+    }) |bad| {
+        try std.testing.expectError(error.InvalidBrokerUrl, parseBrokerUrl(bad));
+    }
+    try std.testing.expectError(
+        error.MissingFlagValue,
+        parseExecArgs(&.{ "caisson", "exec", "--manifest", "m.txt", "--dir", "v", "--broker-url" }),
+    );
+}
+
+test "listenLoopback refuses a port in use and accepts it once free" {
+    const io = std.testing.io;
+    var first = try listenLoopback(io, 0);
+    const port = first.socket.address.getPort();
+    {
+        defer first.deinit(io);
+        try std.testing.expectError(error.AddressInUse, listenLoopback(io, port));
+    }
+    var second = try listenLoopback(io, port);
+    defer second.deinit(io);
+    try std.testing.expectEqual(port, second.socket.address.getPort());
+}
+
+test "caisson exec ignores CAISSON_BROKER_URL and requires --broker-url for brokered leases" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const tmp_len = try tmp.dir.realPath(io, &dir_buf);
+    const manifest_path = try std.fs.path.join(gpa, &.{ dir_buf[0..tmp_len], "manifest.txt" });
+    defer gpa.free(manifest_path);
+    try store.writeAtomicFile(
+        gpa,
+        io,
+        manifest_path,
+        "runner=r1\nlease brokered_origin api_key env=API_TOKEN origin=api.example.com ttl=60\n",
+        false,
+    );
+
+    var env_map: std.process.Environ.Map = .init(gpa);
+    defer env_map.deinit();
+    try env_map.put("CAISSON_BROKER_URL", "http://127.0.0.1:8081");
+    const allowAll = struct {
+        fn f(_: []const u8) bool {
+            return false;
+        }
+    }.f;
+    try std.testing.expectError(error.MissingBrokerUrl, runExecCommand(
+        gpa,
+        io,
+        &env_map,
+        &.{ "caisson", "exec", "--manifest", manifest_path, "--dir", "unused", "--", "unused" },
+        &allowAll,
+    ));
+    // The flag gets past that check and reaches the missing identity.
+    try std.testing.expectError(error.MissingIdentity, runExecCommand(
+        gpa,
+        io,
+        &env_map,
+        &.{ "caisson", "exec", "--manifest", manifest_path, "--dir", "unused", "--broker-url", "http://127.0.0.1:8081", "--", "unused" },
+        &allowAll,
+    ));
+}
+
 test "parseGitCredentialRequest and formatGitCredentialResponse enforce https and reject injection" {
     const req = try parseGitCredentialRequest("protocol=https\nhost=Git.Example.COM\nusername=bot\n\n");
     try std.testing.expectEqualStrings("git.example.com", req.hostSlice());
@@ -2122,7 +2234,7 @@ test "LoopbackBroker and SshAgentListener handle framing attacks and non-blockin
 
     var up_arg_buf: [64]u8 = undefined;
     const up_arg = try std.fmt.bufPrint(&up_arg_buf, "127.0.0.1:{d}", .{up_port});
-    const broker = try LoopbackBroker.start(gpa, io, &leases, &secrets, up_arg);
+    const broker = try LoopbackBroker.start(gpa, io, &leases, &secrets, up_arg, 0);
     defer broker.stopAndDestroy();
 
     const broker_addr: Io.net.IpAddress = .{ .ip4 = .loopback(broker.port) };
@@ -2332,7 +2444,7 @@ test "caisson exec and git-credential end-to-end with CSK1 unlock, passphrase st
     try std.testing.expectEqual(@as(usize, 0), git_out.buffered().len);
 
     // 2. Test `caisson exec` with /bin/sh (zero Python dependency): verifies passphrase stripping,
-    // ephemeral token, placeholder masking, broker URL, SSH_AUTH_SOCK, and expired revocation pruning.
+    // ephemeral token, placeholder masking, no broker URL variable, SSH_AUTH_SOCK, and expired revocation pruning.
     const manifest_text =
         "runner=runner-e2e\n" ++
         "lease ephemeral_token ephem_tok env=EPHEM_TOKEN ttl=60\n" ++
@@ -2362,8 +2474,15 @@ test "caisson exec and git-credential end-to-end with CSK1 unlock, passphrase st
         "test \"$EPHEM_TOKEN\" = \"tok-ephemeral-1\" && " ++
         "test -z \"${TEST_CAISSON_PASS:-}\" && " ++
         "case \"$API_TOKEN\" in caisson_ph_*) ;; *) exit 2 ;; esac && " ++
-        "test -n \"$CAISSON_BROKER_URL\" && " ++
+        "test -z \"${CAISSON_BROKER_URL:-}\" && " ++
         "test -S \"$SSH_AUTH_SOCK\"";
+
+    // Reserve a free port, then release it for the broker.
+    var reserved = try listenLoopback(io, 0);
+    const broker_port = reserved.socket.address.getPort();
+    reserved.deinit(io);
+    var broker_url_buf: [64]u8 = undefined;
+    const broker_url = try std.fmt.bufPrint(&broker_url_buf, "http://127.0.0.1:{d}", .{broker_port});
 
     const code = try runExecCommand(
         gpa,
@@ -2382,6 +2501,8 @@ test "caisson exec and git-credential end-to-end with CSK1 unlock, passphrase st
             "TEST_CAISSON_PASS",
             "--revocations",
             rev_path,
+            "--broker-url",
+            broker_url,
             "--",
             "/bin/sh",
             "-c",

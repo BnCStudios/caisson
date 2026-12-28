@@ -1,25 +1,14 @@
-//! A streaming `std.Io.Writer` wrapper that replaces secrets with `MARKER`.
-//!
-//! It finds the exact secrets the caller registers, and text shaped like a common
-//! credential: age identities, GitHub, AWS and `sk-` keys, bearer tokens and PEM private
-//! keys. The output does not depend on how the input was split into writes or flushes.
-//!
-//! Nothing here allocates, so there is no out-of-memory path. The caller owns the
-//! workspace and the secrets. Unredacted input is held in the workspace, which is wiped as
-//! soon as each byte is decided. The redactor itself keeps the first byte of each registered
-//! secret, the last byte it decided, and the label of a PEM block while that block is open.
-//! These are wiped, along with the workspace, on `finish`, `deinit` or a failure of `out`.
+//! A streaming `std.Io.Writer` wrapper that replaces registered secrets, and text shaped like
+//! a common credential, with `MARKER`, however the input is split. Nothing allocates.
+//! Undecided input stays in the caller's workspace. The redactor also keeps the first byte of
+//! each secret, the last byte it decided and the label of an open PEM block. All of it is
+//! wiped on `finish`, `deinit` or a failure of `out`.
 //!
 //! Limits:
-//! - Exact secrets match byte for byte. Base64, percent-encoded, JSON-escaped or
-//!   otherwise transformed copies are not found. Register those forms as well.
-//! - Comparing an exact secret takes no early exit, but only runs where the first byte
-//!   matches, so timing can reveal where first bytes occur. Credential patterns are
-//!   matched in variable time.
-//! - Patterns are heuristics. They can miss a credential and can redact harmless text,
-//!   such as a long word after "Bearer ".
-//! - A PEM private key without an END line for the same label redacts everything to the
-//!   end of the stream.
+//! - Encoded or transformed copies of a secret are not found. Register those forms as well.
+//! - Timing can reveal where first bytes of a secret occur. Patterns run in variable time.
+//! - Patterns are heuristics that can miss a credential or redact harmless text.
+//! - A PEM private key without a matching END line redacts to the end of the stream.
 //! - Work per byte grows with the lengths of the secrets that start with that byte.
 
 const std = @import("std");

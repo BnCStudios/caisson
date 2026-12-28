@@ -35,14 +35,12 @@ jobs:
         with:
           node-version: '24.24.0'
       - name: Generate, package and test both SDKs as external consumers
-        env:
-          CAISSON_SDK_OUT: ${{ runner.temp }}/sdk
         run: |
           python3 -I tools/generate_clients.py --check
           python3 -m pip install --no-deps --only-binary=:all: --require-hashes -r sdk/build-requirements.txt
-          (umask 077 && python3 -I tools/test_sdk.py "$RUNNER_TEMP/caisson")
+          (umask 077 && python3 -I tools/test_sdk.py "$RUNNER_TEMP/caisson" --out "$RUNNER_TEMP/sdk")
           python3 tools/public_deps.py default
-          cd "$CAISSON_SDK_OUT"
+          cd "$RUNNER_TEMP/sdk"
           sha256sum -- *.whl *.tgz | tee SHA256SUMS
           echo '### Tested SDK archives' >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
