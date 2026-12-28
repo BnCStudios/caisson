@@ -73,6 +73,14 @@ fn mapSourceTarget(full_path: []const u8, default_target: []const u8) []const u8
     if (std.mem.eql(u8, full_path, "tests/mobile_pic_probe.zig")) {
         return "zig build check-mobile-pic";
     }
+    if (std.mem.eql(u8, full_path, "src/redact.zig") or
+        std.mem.eql(u8, full_path, "tests/redact_leak.zig"))
+    {
+        return "zig build test-redact";
+    }
+    if (std.mem.eql(u8, full_path, "tools/purity_guard.zig")) {
+        return "zig build test-leak-control";
+    }
     if (std.mem.eql(u8, full_path, "src/otp.zig")) {
         return "zig build test-otp";
     }
@@ -229,6 +237,9 @@ test "mapSourceTarget maps each subsystem to its per-package test target" {
     try std.testing.expectEqualStrings("zig build test-broker", mapSourceTarget("src/broker.zig", "zig build test-core"));
     try std.testing.expectEqualStrings("zig build test-broker", mapSourceTarget("src/capability_handle.zig", "zig build test-core"));
     try std.testing.expectEqualStrings("zig build test-stream", mapSourceTarget("tests/stream_cli.zig", "zig build test-vectors"));
+    try std.testing.expectEqualStrings("zig build test-redact", mapSourceTarget("src/redact.zig", "zig build test-core"));
+    try std.testing.expectEqualStrings("zig build test-redact", mapSourceTarget("tests/redact_leak.zig", "zig build test-vectors"));
+    try std.testing.expectEqualStrings("zig build test-leak-control", mapSourceTarget("tools/purity_guard.zig", "zig build audit"));
     try std.testing.expectEqualStrings("zig build test-core", mapSourceTarget("src/session.zig", "zig build test-core"));
     try std.testing.expectEqualStrings("zig build test-core", mapSourceTarget("src/root.zig", "zig build test-core"));
 }

@@ -68,12 +68,16 @@ zig build test
 
 While editing, run only the tests you need. `-Dtest-filter` matches part of a test
 name, can be repeated, and works with `zig build test` and the `test-*` steps other
-than `test-mutants`. It fails if nothing matches, or if this machine cannot run the
-`-Dtarget` you chose. `zig build audit` refuses it, because the audit always runs every test.
+than `test-mutants` and `test-leak-control`. It fails if nothing matches, or if this
+machine cannot run the `-Dtarget` you chose. `zig build audit` refuses it, because the
+audit always runs every test.
 
 ```sh
 zig build test-cli -Dtest-filter=cmd_seal
 ```
+
+`zig build test-leak-control` also ignores it. That step checks that a policy module
+fails to compile if it reaches files, sockets or the environment.
 
 `zig build test-mutants` ignores `-Dtest-filter`. It has its own filter, which matches
 part of a mutant ID:
