@@ -166,6 +166,35 @@ For large inputs, `caisson.bundle.sealStream` and `unsealXWingStream` read from 
 `std.Io.Reader` and write to a `std.Io.Writer` with one fixed `StreamScratch`. The
 unsealed output is complete only if `unsealXWingStream` returns without an error.
 
+### Redact secrets from output
+
+`caisson.redact.layer` gives your code a `std.Io.Writer` that replaces secrets with
+`[REDACTED]` before they reach another writer. It allocates nothing.
+
+```zig
+fn report(token: []const u8, w: *std.Io.Writer) !void {
+    try w.print("login with {s} failed\n", .{token});
+}
+
+const secrets = [_][]const u8{token};
+var workspace: [4096]u8 = undefined; // at least caisson.redact.workspaceLen(&secrets)
+try caisson.redact.layer(out, &workspace, &secrets, token, report);
+// login with [REDACTED] failed
+```
+
+It finds the secrets you register, even when one is split across writes or flushes. It
+also finds GitHub, AWS and `sk-` keys, bearer tokens and PEM private keys by their shape.
+A flush holds back a tail that could be the start of a secret until more output or the
+end of the stream.
+
+For a writer with a longer life, use `caisson.redact.Redactor`. Put `defer r.deinit()`
+right after `init`, so an early return wipes the workspace, and call `finish` when the
+stream is complete. Without `finish`, held bytes are dropped.
+
+Encoded copies of a secret, such as base64 or JSON-escaped text, are not found, so
+register those forms too. Patterns can miss a credential or redact harmless text. Treat
+this as a safety net and still avoid logging secrets.
+
 ## Roadmap
 
 1. **v0.1.0:** Pure-Zig post-quantum `age` v1.3 sealing kernel (`age1pq1...` and `age1tagpq1...`), thin `caisson seal` / `caisson run` CLI, and full test-vector and oracle verification.
