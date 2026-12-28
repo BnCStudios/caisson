@@ -113,7 +113,9 @@ fn Scan(comptime source_len: usize) type {
                     inRange(block, '0', '9') | equal(block, '_');
                 var letters: [256]?BlockBits = @splat(null);
                 for (watched_words) |word| {
-                    var match = ~(names << 1) & ~(names >> word.len);
+                    var match = ~(names >> word.len);
+                    // `@` starts a token even right after a keyword, as in `return@import`.
+                    if (word[0] != '@') match &= ~(names << 1);
                     for (word, 0..) |byte, offset| {
                         if (letters[byte] == null) letters[byte] = equal(block, byte);
                         match &= letters[byte].? >> offset;

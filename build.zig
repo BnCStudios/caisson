@@ -186,6 +186,8 @@ const leak_spellings = [_]Leak{
     .{ .source = "const s = @This().std; const leak = s.fs;\n", .rejected = "std" },
     .{ .source = "const leak = @import(\"std\").fs;\n", .rejected = "@import(\"std\")" },
     .{ .source = "const leak = @field(std, \"fs\");\n", .rejected = "@field" },
+    .{ .source = "fn leak() type { return@import(\"std\").process.Environ; }\n", .rejected = "@import(\"std\")" },
+    .{ .source = "fn leak() type { return@field(@This(), \"st\" ++ \"d\"); }\n", .rejected = "@field" },
     .{ .source = "const I = std.Io; const leak = I.Dir;\n", .rejected = "std.Io" },
     .{ .source = "const Io = std.Io; const leak = Io.Dir;\n", .rejected = "Io.Dir" },
     .{ .source = "const Io = std.Io; const I = Io;\n", .rejected = "Io" },
