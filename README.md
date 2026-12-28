@@ -13,7 +13,14 @@ Instead of leaving plaintext `.env` files on disk, shelling out to external encr
 
 ## Status & Requirements
 
-Release `v0.6.0` (post-quantum `age` v1.4 kernel, blind-blob vault, action capsules, sans-IO capability broker, Unified Capability Lease Engine, Argon2id-wrapped ephemeral sessions with zero master-key residency, in-process OpenSSH agent & short-lived cert signer, custody-only OS-ACL `caisson serve` daemon with ephemeral X-Wing sealed `LeaseGrant` & live revocation tether, `caisson exec --daemon`, embeddable multi-recipient blind-blob `sealForRecipients`/`unsealForRecipient`/`rekeyForRecipients` API, pure-Zig sans-IO GitHub App RS256 JWT signer & token codec, optional `-Dhttps=true` Sluice HTTPS transport in `caisson_client`, `caisson serve` GitHub App installation-token minting, and `caisson git-credential --daemon`). Requires **Zig 0.17.1+**.
+Requires **Zig 0.17.1+** to build from source. The current release is `v0.6.0`:
+
+- `caisson seal` and `caisson unseal` stream files of any size in constant memory.
+- The [C ABI](client/c/caisson.h) and [approval companion](companion/README.md) are available as source previews.
+- Typed [Python and TypeScript clients](sdk/README.md) call the companion.
+- The optional dependency pins move to Sluice `v0.4.0` and Sinebar `v0.2.0`.
+
+See [Releases](https://github.com/William-BnCRocks/caisson/releases) for earlier versions.
 
 ## Quick Start
 
@@ -210,16 +217,6 @@ stream is complete. Without `finish`, held bytes are dropped.
 Encoded copies of a secret, such as base64 or JSON-escaped text, are not found, so
 register those forms too. Patterns can miss a credential or redact harmless text. Treat
 this as a safety net and still avoid logging secrets.
-
-## Roadmap
-
-1. **v0.1.0:** Pure-Zig post-quantum `age` v1.3 sealing kernel (`age1pq1...` and `age1tagpq1...`), thin `caisson seal` / `caisson run` CLI, and full test-vector and oracle verification.
-2. **v0.2.0:** Content-addressed blind-blob vault, OTP, revocable action capsules, sans-IO capability broker, and single-shot `caisson proxy` CLI with local Bitwarden/1Password adapters.
-3. **v0.3.0:** Pure-Zig Argon2id identity wrapping & ephemeral session keypairs (zero master-key residency), sans-IO Unified Capability Lease Engine (`ephemeral_token`, `brokered_origin`, `signing_handle`, `external_local_only`), in-process OpenSSH agent & short-lived Ed25519 cert signer, single-binary `caisson exec` / `caisson git-credential` (POSIX + Windows Named Pipe/Job Object), and optional loopback `caisson serve` daemon.
-4. **v0.4.0:** Custody-only OS-ACL `caisson serve` daemon (`AF_UNIX` `0700` / Windows owner-DACL Named Pipe), sans-IO ephemeral X-Wing sealed `LeaseGrant` (`src/grant.zig`), live `/v1/tether` revocation stream & per-runner SSH signing listeners, `caisson exec --daemon`, embeddable multi-recipient blind-blob envelope API (`src/envelope.zig`), and optional `caisson_client` Zig module.
-5. **v0.4.1:** Pure-Zig sans-IO GitHub App RS256 JWT signer & installation-token codec (`src/github_app.zig`), optional `-Dhttps=true` Sluice HTTPS daemon transport in `caisson_client`, `caisson serve` GitHub App token minting on `POST /v1/grant`, and `caisson git-credential --daemon` for local or HTTPS remote daemon workflows.
-6. **v0.5.0:** Post-quantum `age` v1.4 tagged recipients, `caisson inspect`, strict PQ unsealing, stateless capability handles, mobile build checks and additional reliability tests.
-7. **v0.6.0:** Constant-memory streaming `caisson seal` / `caisson unseal`, source previews of the C ABI and approval companion, typed Python and TypeScript companion clients, and updated optional Sluice `v0.4.0` and Sinebar `v0.2.0` pins.
 
 ## Vault Rekey & Key Rotation Guarantees
 
