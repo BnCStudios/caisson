@@ -20,11 +20,11 @@ Requires **Zig 0.17.1+** to build from source. The current release is `v0.6.0`:
 - Typed [Python and TypeScript clients](sdk/README.md) call the companion.
 - The optional dependency pins move to Sluice `v0.4.0` and Sinebar `v0.2.0`.
 
-See [Releases](https://github.com/William-BnCRocks/caisson/releases) for earlier versions.
+See [Releases](https://github.com/BnCStudios/caisson/releases) for earlier versions.
 
 ## Quick Start
 
-Download the archive matching your system from [Caisson releases](https://github.com/William-BnCRocks/caisson/releases). Compare its SHA-256 with the entry in `SHA256SUMS` before extracting it. For example, on Linux use `sha256sum <archive>`, on macOS use `shasum -a 256 <archive>`, or in PowerShell use `Get-FileHash <archive> -Algorithm SHA256`.
+Download the archive matching your system from [Caisson releases](https://github.com/BnCStudios/caisson/releases). Compare its SHA-256 with the entry in `SHA256SUMS` before extracting it. For example, on Linux use `sha256sum <archive>`, on macOS use `shasum -a 256 <archive>`, or in PowerShell use `Get-FileHash <archive> -Algorithm SHA256`.
 
 | System | Architecture | Archive suffix |
 |---|---|---|
@@ -111,7 +111,7 @@ Run `git config core.hooksPath .githooks` once to enable the hooks. The pre-push
 audits the commits you push. It rejects a push while the working tree has
 uncommitted or untracked files.
 
-See [the standalone Zig consumer](https://github.com/William-BnCRocks/caisson/tree/v0.6.0/examples/consumer_smoke) for a working build using both public modules. From a source checkout run `zig build consumer-smoke`.
+See [the standalone Zig consumer](https://github.com/BnCStudios/caisson/tree/v0.6.0/examples/consumer_smoke) for a working build using both public modules. From a source checkout run `zig build consumer-smoke`.
 
 CI checks the reviewed package manifests and resolved Zig package IDs in clean builds. The default library, CLI and consumer require no external packages. The optional HTTPS build adds Sluice, ztls and AWS-LC. The optional differential test uses Sinebar. When changing a manifest, review its full dependency graph and update the digest in `tools/public_deps.py` with SHA-256 of the LF checkout. Keep UI dependencies out of headless targets.
 
