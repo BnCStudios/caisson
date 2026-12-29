@@ -8,7 +8,7 @@ from pathlib import Path
 # Review the complete manifest, including URLs, lazy dependencies and local paths,
 # before changing a digest. All shipped targets are headless. No UI dependencies.
 MANIFESTS = {
-    "build.zig.zon": "2c2673f092a1f5c3a82574f4cfad4472eaab5cfd951b7ca1c2003a8ede47cab4",
+    "build.zig.zon": "a9e8ccb80d40c55f50edaace32ce925e784f420ecabe8adbc1d7f9333566e121",
     "examples/consumer_smoke/build.zig.zon": "644167799a4ef07a88a45791abf08940c654a48f94718b261c7ec82a068e0774",
     # SDK builds use only flit_core and TypeScript. Neither ships a runtime dependency.
     "sdk/build-requirements.txt": "a00091e8ad959114008465bfa6a2198dade3e7af6d925ec817ee3d1a96d36d69",
