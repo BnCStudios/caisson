@@ -75,7 +75,7 @@ once it authenticates, so discard the output if `unseal` exits nonzero.
 ### Build from source
 
 ```sh
-git clone https://github.com/William-BnCRocks/caisson.git
+git clone https://github.com/BnCStudios/caisson.git
 cd caisson
 zig build
 ./zig-out/bin/caisson check
