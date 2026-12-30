@@ -12,9 +12,9 @@ license = "MIT"
 dependencies = []
 
 [project.urls]
-Source = "https://github.com/William-BnCRocks/caisson"
-Documentation = "https://github.com/William-BnCRocks/caisson/blob/main/sdk/README.md"
-Issues = "https://github.com/William-BnCRocks/caisson/issues"
+Source = "https://github.com/BnCStudios/caisson"
+Documentation = "https://github.com/BnCStudios/caisson/blob/main/sdk/README.md"
+Issues = "https://github.com/BnCStudios/caisson/issues"
 
 [tool.flit.module]
 name = "caisson_client"

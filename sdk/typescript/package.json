@@ -3,11 +3,11 @@
   "version": "0.1.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/William-BnCRocks/caisson.git",
+    "url": "git+https://github.com/BnCStudios/caisson.git",
     "directory": "sdk/typescript"
   },
-  "homepage": "https://github.com/William-BnCRocks/caisson/blob/main/sdk/README.md",
-  "bugs": "https://github.com/William-BnCRocks/caisson/issues",
+  "homepage": "https://github.com/BnCStudios/caisson/blob/main/sdk/README.md",
+  "bugs": "https://github.com/BnCStudios/caisson/issues",
   "description": "Typed caller for the Caisson companion's v1 tracker example",
   "license": "MIT",
   "type": "module",
